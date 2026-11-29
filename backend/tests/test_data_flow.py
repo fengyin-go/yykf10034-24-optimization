@@ -176,7 +176,8 @@ class TestTournamentCloseout:
         result = flow_tournament_closeout()
         summary = result["summary"]
         assert "rankings_published" in summary
-        assert "certificates_approved" in summary
+        assert "batches" in summary
+        assert "certificates_delivered" in summary
         assert "events_closed" in summary
 
 

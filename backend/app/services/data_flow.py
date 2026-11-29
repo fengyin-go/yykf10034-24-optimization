@@ -510,17 +510,66 @@ def flow_match_day_orchestration(params: str | None = None) -> dict[str, Any]:
 
 # ═══════════════════════════════════════════════════════════════
 # 数据流 8：赛事闭幕归档
-# 场景：赛事结束 → 确认最终排名 → 制作证书 → 归档
-# 步骤：公布最终排名 → 制作证书 → 证书审核 → 赛事闭幕
+# 场景：赛事结束 → 确认最终排名 → 批量制证 → 颁奖办理 → 归档
+# 步骤：公布最终排名 → 按届提交制证批次 → 出印交付 → 赛事闭幕
 # ═══════════════════════════════════════════════════════════════
 def flow_tournament_closeout(params: str | None = None) -> dict[str, Any]:
-    """赛事闭幕归档：最终排名 → 证书制作 → 赛事闭幕。"""
+    """赛事闭幕归档：最终排名 → 按届批量制证 → 颁奖办理 → 赛事闭幕。"""
     steps: list[dict[str, Any]] = []
     ranking_service = service_for("ranking")
-    certificate_service = service_for("certificate")
     event_service = service_for("event")
 
-    # Step 1: 公布所有已确认排名
+    # Step 1: 按一届赛事提交制证，只取本届“已确认”排名，跨赛事排名在这里被服务层拦下
+    from app.services.award import award_service
+
+    target_events = [
+        e for e in store.rows("event")
+        if e.get("status") == "进行中"
+        and any(
+            str(r.get("关联赛事", "")) == str(e.get("赛事名称", ""))
+            and str(r.get("status", "")) == "已确认"
+            for r in store.rows("ranking")
+        )
+    ]
+    batches: list[dict[str, Any]] = []
+    for event in target_events:
+        event_name = str(event.get("赛事名称", ""))
+        if award_service.list_batches(event=event_name)["items"]:
+            steps.append({
+                "step": f"制证批次「{event_name}」",
+                "status": "skipped",
+                "reason": "本届已有颁奖批次，请到颁奖办理里续办或更正",
+            })
+            continue
+        submitted = award_service.submit_batch(event=event_name)
+        if not submitted.get("ok"):
+            steps.append({
+                "step": f"制证批次「{event_name}」",
+                "status": "fail",
+                "message": submitted.get("message", ""),
+            })
+            continue
+        processed = award_service.process_batch(submitted["batch"]["id"])
+        batches.append({
+            "event": event_name,
+            "batch_id": submitted["batch"]["id"],
+            "items": len(submitted["items"]),
+            "receipt_round": processed["receipt"]["回次"],
+            "delivered": processed["receipt"]["已交付"],
+            "review": processed["receipt"]["待复核"],
+            "unprocessed": processed["receipt"]["未办理"],
+        })
+        steps.append({
+            "step": f"制证批次「{event_name}」",
+            "status": "ok",
+            "batch_id": submitted["batch"]["id"],
+            "message": submitted["message"],
+        })
+
+    if not batches:
+        steps.append({"step": "批量制证", "status": "skipped", "reason": "没有需要办证的进行中赛事"})
+
+    # Step 2: 制证完成后公布“已确认”排名；未确认的排名不参与闭幕
     published_rankings = 0
     if ranking_service:
         rankings = store.rows("ranking")
@@ -533,21 +582,6 @@ def flow_tournament_closeout(params: str | None = None) -> dict[str, Any]:
         "step": "公布排名",
         "status": "ok",
         "count": published_rankings,
-    })
-
-    # Step 2: 批量制作证书
-    certificates_created = 0
-    if certificate_service:
-        certificates = store.rows("certificate")
-        for c in certificates:
-            if c.get("status") == "待审核":
-                entry, _ = certificate_service.run_action(int(c["id"]), "审核证书")
-                if entry:
-                    certificates_created += 1
-    steps.append({
-        "step": "证书制作审核",
-        "status": "ok",
-        "count": certificates_created,
     })
 
     # Step 3: 闭幕赛事
@@ -567,11 +601,12 @@ def flow_tournament_closeout(params: str | None = None) -> dict[str, Any]:
 
     return {
         "flow": "tournament_closeout",
-        "description": "赛事闭幕：公布排名 → 证书制作 → 赛事归档",
+        "description": "赛事闭幕：公布排名 → 按届批量制证 → 出印交付 → 赛事归档",
         "steps": steps,
         "summary": {
             "rankings_published": published_rankings,
-            "certificates_approved": certificates_created,
+            "batches": batches,
+            "certificates_delivered": sum(b["delivered"] for b in batches),
             "events_closed": closed_events,
         },
         "timestamp": _now(),

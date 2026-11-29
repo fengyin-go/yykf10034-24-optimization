@@ -7,16 +7,29 @@ from __future__ import annotations
 from typing import Any
 
 from app.seed import SEED_ROWS
+from app.seed_award import AWARD_SEED
+
+
+def _seed_tables() -> dict[str, list[dict[str, Any]]]:
+    """合并基础示例数据与颁奖收尾示例数据；同模块按行追加。"""
+    merged: dict[str, list[dict[str, Any]]] = {
+        name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
+    }
+    for name, rows in AWARD_SEED.items():
+        merged.setdefault(name, []).extend(dict(row) for row in rows)
+    return merged
+
+
+# 赛事收尾颁奖的内部运行表：只在颁奖接口里读写，不作为独立业务模块展示。
+INTERNAL_MODULES = {"award_batch", "award_item", "award_receipt", "award_issue", "print_order"}
 
 
 class Store:
     def __init__(self) -> None:
-        self._tables: dict[str, list[dict[str, Any]]] = {
-            name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
-        }
+        self._tables: dict[str, list[dict[str, Any]]] = _seed_tables()
 
     def module_names(self) -> list[str]:
-        return sorted(self._tables)
+        return sorted(name for name in self._tables if name not in INTERNAL_MODULES)
 
     def rows(self, module: str) -> list[dict[str, Any]]:
         return self._tables.setdefault(module, [])
